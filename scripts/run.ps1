@@ -12,5 +12,6 @@ try {
 }
 
 Set-Location $root
+$env:PYTHONIOENCODING = "utf-8"
 & (Join-Path $root ".venv\Scripts\python.exe") -m src.main
 exit $LASTEXITCODE
