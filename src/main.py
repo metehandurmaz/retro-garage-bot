@@ -2,7 +2,7 @@
 
     python -m src.main            upload up to VIDEOS_PER_RUN (never more than DAILY_LIMIT per day)
     python -m src.main --dry-run  render into out/ with metadata, no upload, nothing marked as used
-    python -m src.main --mode story|clip   force one kind (default: stories, clips only as fallback)
+    python -m src.main --mode ad|story|clip  force one kind (default: ad -> story -> clip fallback)
 """
 
 import argparse
@@ -16,6 +16,7 @@ from logging.handlers import RotatingFileHandler
 
 import requests
 
+from . import ads as ad_video
 from . import config, edit, metadata, story_video, youtube
 from .db import Store
 from .stories import STORIES, Story
@@ -171,16 +172,41 @@ def process_story(cfg: config.Config, story: Story, dry_run: bool, store: Store)
         return False
 
 
-def wants_story(mode: str, slot: int) -> bool:
-    # Every upload is a narrated story; plain clips are only the fallback when a story fails or the bank is empty.
-    return mode != "clip"
+def next_ad(store: Store, skip: set[str]) -> ad_video.Ad | None:
+    fresh = [a for a in ad_video.ADS if a.id not in skip and not store.is_seen("ad", a.id)]
+    log.info("ads left: %d/%d", len(fresh), len(ad_video.ADS))
+    return random.choice(fresh) if fresh else None
+
+
+def process_ad(cfg: config.Config, ad: ad_video.Ad, dry_run: bool, store: Store) -> bool:
+    log.info("ad %s", ad.id)
+    try:
+        video, credit = ad_video.build(cfg, ad)
+        meta = ad_video.metadata(ad, credit)
+        log.info("title: %s", meta.title)
+        if dry_run:
+            log.info("dry run: wrote %s", video)
+            return True
+        video_id = youtube.upload(cfg, video, meta)
+        store.uploaded("ad", ad.id, video_id, meta.title, False)
+        video.unlink(missing_ok=True)
+        log.info("uploaded https://www.youtube.com/shorts/%s", video_id)
+        return True
+    except edit.Transient as err:
+        log.warning("ad %s retry later: %s", ad.id, err)
+        return False
+    except edit.Skip as skip:
+        log.info("skip ad %s: %s", ad.id, skip)
+        if not dry_run:
+            store.reject("ad", ad.id, str(skip))
+        return False
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--count", type=int, help="override VIDEOS_PER_RUN")
-    parser.add_argument("--mode", choices=("auto", "story", "clip"), default="auto")
+    parser.add_argument("--mode", choices=("auto", "ad", "story", "clip"), default="auto")
     args = parser.parse_args()
 
     cfg = config.load()
@@ -197,10 +223,27 @@ def main() -> int:
     http = Http(cfg.data_dir / "cache")
     done = 0
     clips = None
+    ads_ok = True
     stories_ok = True
+    tried_ads: set[str] = set()
+    # Order: fake listing ad -> narrated story -> plain clip. Each kind falls back once per run, not retried.
     while done < wanted:
-        slot = store.uploads_today() + (done if args.dry_run else 0)
-        if stories_ok and wants_story(args.mode, slot):
+        if ads_ok and args.mode in ("auto", "ad"):
+            ad = next_ad(store, tried_ads)
+            if ad is not None:
+                tried_ads.add(ad.id)
+                try:
+                    if process_ad(cfg, ad, args.dry_run, store):
+                        done += 1
+                        continue
+                except Exception:
+                    log.exception("ad %s failed", ad.id)
+            ads_ok = False
+            if args.mode == "ad":
+                break
+            log.info("no ad this time, trying a story")
+
+        if stories_ok and args.mode in ("auto", "story"):
             story = next_story(store)
             if story is not None:
                 try:
@@ -209,10 +252,12 @@ def main() -> int:
                         continue
                 except Exception:
                     log.exception("story %s failed", story.id)
-            # One failed story per run is enough; fall back to a clip instead of retrying.
             stories_ok = False
+            if args.mode == "story":
+                break
             log.info("falling back to a clip")
-        if args.mode == "story":
+
+        if args.mode in ("ad", "story"):
             break
 
         if clips is None:
