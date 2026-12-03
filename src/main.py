@@ -16,6 +16,7 @@ from logging.handlers import RotatingFileHandler
 
 import requests
 
+from . import ad_writer
 from . import ads as ad_video
 from . import config, edit, metadata, story_video, youtube
 from .db import Store
@@ -229,7 +230,7 @@ def main() -> int:
     # Order: fake listing ad -> narrated story -> plain clip. Each kind falls back once per run, not retried.
     while done < wanted:
         if ads_ok and args.mode in ("auto", "ad"):
-            ad = next_ad(store, tried_ads)
+            ad = next_ad(store, tried_ads) or ad_writer.generate()
             if ad is not None:
                 tried_ads.add(ad.id)
                 try:
