@@ -106,7 +106,8 @@ ADS = [
         photo_queries=("Volkswagen Beetle 1971", "VW Beetle 1970s"),
         must_contain=("beetle", "käfer", "kafer"),
         max_year=1979,
-        exclude=("new beetle", "2012", "2019", "a5", "cabrio"),
+        exclude=("new beetle", "2012", "2019", "a5", "cabrio", "type 3", "type 4", "1500", "1600",
+                 "notchback", "fastback", "karmann", "ghia", "transporter", "kombi", "bus"),
         hashtags=("#shorts", "#komik", "#satilik", "#vosvos", "#klasikaraba"),
     ),
     Ad(
